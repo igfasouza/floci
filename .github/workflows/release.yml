@@ -199,3 +199,51 @@ jobs:
             vcs-ref=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # ── Package arm64 native binary and attach it to the GitHub Release ──────
+  publish-arm64-package:
+    name: Publish arm64 native package to the GitHub Release
+    needs: build-native-arm64
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Set SOURCE_DATE_EPOCH
+        id: source_date
+        run: echo "epoch=$(git log -1 --pretty=%ct)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-arm64
+          path: native/arm64/
+
+      - name: Assemble arm64 tarball
+        id: package
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME}"
+          pkg_dir="floci-${version}-linux-arm64"
+          tarball="${pkg_dir}.tar.gz"
+          mkdir -p "${pkg_dir}"
+          mv native/arm64/*-runner "${pkg_dir}/floci"
+          chmod +x "${pkg_dir}/floci"
+          # Ship any Quarkus native side files (properties, shared libs) alongside the binary.
+          find native/arm64/ -mindepth 1 -maxdepth 1 -type f -exec mv {} "${pkg_dir}/" \;
+          tar --sort=name --owner=0 --group=0 --numeric-owner \
+              --mtime="@${{ steps.source_date.outputs.epoch }}" \
+              -czf "${tarball}" "${pkg_dir}"
+          sha256sum "${tarball}" > "${tarball}.sha256"
+          echo "tarball=${tarball}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload package to the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${GITHUB_REF_NAME}" \
+            "${{ steps.package.outputs.tarball }}" \
+            "${{ steps.package.outputs.tarball }}.sha256" \
+            --clobber --repo "${GITHUB_REPOSITORY}"
